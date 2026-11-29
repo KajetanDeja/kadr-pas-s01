@@ -20,6 +20,7 @@ model Event {
   price        Int
   seats        EventSeat[]
   reservations Reservation[]
+  waitlist     WaitlistEntry[]
 }
 
 model EventSeat {
@@ -50,6 +51,7 @@ model Reservation {
   ownedSeat    EventSeat? @relation("CurrentOwner")
   ticket       Ticket?
   payments     PaymentAttempt[]
+  waitlist     WaitlistEntry?
   @@unique([id, eventId, seatId])
   @@index([eventId, seatId, expiresAt])
 }
@@ -130,6 +132,31 @@ model DeliveryEvent {
   state      String
   occurredAt DateTime @db.Timestamptz(3)
   @@index([providerId])
+}
+
+model WaitlistEntry {
+  id            String   @id @db.Uuid
+  sequence      BigInt   @unique @default(autoincrement())
+  eventId       String
+  email         String
+  customerName  String
+  status        String   @default("waiting")
+  reservationId String?  @unique @db.Uuid
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  event         Event    @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  reservation   Reservation? @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  delivery      OfferDelivery?
+  @@index([eventId, status, sequence])
+}
+
+model OfferDelivery {
+  waitlistId  String   @id @db.Uuid
+  providerId  String?  @unique
+  state       String   @default("pending")
+  request     Json?
+  firstSentAt DateTime? @db.Timestamptz(3)
+  lastEventAt DateTime? @db.Timestamptz(3)
+  entry       WaitlistEntry @relation(fields: [waitlistId], references: [id], onDelete: Restrict)
 }
 
 model WorkItem {

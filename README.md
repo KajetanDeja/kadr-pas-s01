@@ -180,8 +180,56 @@ Nowa migracja 202611160001_stripe_checkout dodaje ceny, kwoty, próby płatnośc
 
 Migracja 202611220001_loyalty dodaje rozliczenia punktów, identyfikatory kont Voucherify, dziennik operacji, wysyłki oraz zadania. Stare bilety zachowują kod i mają 0 użytych/zebranych punktów; nie naliczamy im bonusów wstecz. Dla etapu III uruchom również `npm run jobs` lub zewnętrzny harmonogram wywołujący chronione `/api/internal/jobs` — szczegóły w ETAP-III.md.
 
-Seed pozostaje powtarzalny: trzy seanse, dwie sale, 240 foteli A1–H10; nie nadpisuje istniejących cen, dat, rezerwacji ani biletów. Demonstracyjne daty to 6 listopada 2026; zachowano regułę etapu I bez odrzucania zakupu na podstawie daty seansu.
+Seed pozostaje powtarzalny: trzy pierwotne seanse (240 foteli A1–H10) i `waitlist-test` (A1, A2), łącznie 242 fotele; nie nadpisuje istniejących cen, dat, rezerwacji ani biletów. Demonstracyjne daty to 6 listopada 2026; zachowano regułę etapu I bez odrzucania zakupu na podstawie daty seansu.
 
 Vercel wykonuje npm run vercel-build: generowanie Prisma, migracje, seed i build. Własny Docker wymaga migracji i seeda przed startem nowej wersji. Przed publiczną aktualizacją wykonaj kopię istniejącej bazy. Po migracji nie wdrażaj starego zapisu etapu I, który nie podaje obowiązkowego amount; w razie problemów przywróć zgodny kod etapu II, a odtwarzanie kopii bazy uzgodnij osobno, aby nie utracić nowych płatności.
 
 Źródła: [Checkout](https://docs.stripe.com/api/checkout/sessions/create), [webhooki](https://docs.stripe.com/webhooks), [realizacja płatności](https://docs.stripe.com/checkout/fulfillment.md?ui=full-page), [idempotencja](https://docs.stripe.com/api/idempotent_requests), [zwroty](https://docs.stripe.com/api/refunds/create).
+
+## Etap IV — lista oczekujących
+
+Na wyprzedanym seansie wybierz **Powiadom mnie**, podaj imię i e-mail. Strona pokazuje pozycję oraz prywatny link `/lista/:id`, który pozwala wrócić do wpisu i wypisać się również na innym urządzeniu. Wpis zapisuje się lokalnie dla danego seansu. `waitlist-test` ma dokładnie dwa fotele: A1 i A2. Pozostałe seanse zachowują swoje mapy.
+
+Po zwolnieniu fotela pierwsza osoba z kolejki otrzymuje zwykłą rezerwację, według `RESERVATION_TTL_SECONDS` (domyślnie 900, pokaz 120). Mail zawiera nazwę seansu, fotel, termin w Europe/Warsaw oraz link `/platnosc/:reservationId`. Ten sam koszyk obsługuje Stripe i punkty z etapu III. Termin liczy się od przydziału miejsca; opóźnienie wysyłki go nie przedłuża. Oferta wygasła, wypisanie lub potwierdzony błąd doręczenia zwalniają fotel dla następnej osoby. Opłacony bilet zachowuje ważność nawet po późniejszym odbiciu maila.
+
+### Kontrakt API i kart A/B/C
+
+| Endpoint | Wynik |
+|---|---|
+| `GET /api/events` | Dotychczasowy repertuar oraz `waitlist-test`. |
+| `GET /api/events/:id` | `{ event, takenSeats, seats, soldOut }`; `seats` to rzeczywiste identyfikatory foteli, `soldOut` uwzględnia bilety i ważne rezerwacje. |
+| `POST /api/events/:id/waitlist` | `{ email, customerName }` → 201 `{ waitlistId, position }`. 409 przy dostępnych miejscach lub pełnej kolejce. Powtórny zapis tego samego znormalizowanego e-maila zwraca istniejący aktywny wpis. |
+| `GET /api/waitlist/:id` | `{ status, position, reservationId?, offerExpiresAt? }`, bez imienia i e-maila. Status: `waiting`, `offered`, `done`, `missed`, `left`. |
+| `DELETE /api/waitlist/:id` | Idempotentne wypisanie; ten sam widok wpisu. Zakupiony bilet pozostaje `done`. |
+
+Pozycja `waiting` liczy osoby nadal czekające, od 1; `offered` ma 1, statusy końcowe 0. UUID wpisu jest prywatnym uprawnieniem do odczytu i wypisania, podobnie jak UUID rezerwacji z poprzednich etapów. Zachowujemy `{ error: { code, message } }`, 2xx/4xx/5xx i `Cache-Control: no-store`. Zapis ma współdzielony limit 20 prób na 10 s i limit 500 aktywnych wpisów na seans. Nie wprowadzamy logowania ani weryfikacji własności adresu e-mail; to nadal szkolny model identyfikacji z etapów I–III.
+
+- **A → B:** `WaitlistEntry` przechowuje FIFO według sekwencji bazy. `joinWaitlist`, `getWaitlist` i `leaveWaitlist` realizują kontrakt API.
+- **B → C:** przydział tworzy `Reservation`, `OfferDelivery` i zadanie `WorkItem(kind=offer,targetId=waitlistId)` w tej samej transakcji. Wysyłka następuje po zatwierdzeniu transakcji, poza blokadami fotela.
+- **C → B:** `sendOffer` zapisuje ID wiadomości Resend. Podpisany `/api/webhooks/resend` utrwala zdarzenie, wiąże `email_id` z ofertą i wywołuje `rejectOffer`. `email.bounced`, `email.failed` i `email.suppressed` kończą ofertę jako `missed`. Definitywne 400/422 z wysyłki również pomijają ofertę; awarie, limity i utrata odpowiedzi są ponawiane w ramach jej TTL.
+- **B i płatności:** blokady w kolejności seans → fotel serializują przydział, wypisanie i wystawienie biletu. Zwykła rezerwacja nie może wyprzedzić aktywnej kolejki. Spóźniona płatność używa istniejącego zwrotu Stripe; zadanie `expire` zwraca wydane punkty.
+
+### Proces w tle i pokaz
+
+Lokalnie `npm run jobs` sprawdza kolejkę co 5 s. Na Vercel GitHub Actions (`.github/workflows/process-jobs.yml`) wywołuje chroniony `/api/internal/jobs` w pętli co około 10 s przez 280 s. Harmonogram uruchamia nowy przebieg co 5 minut, a `workflow_dispatch` pozwala rozpocząć go ręcznie. Sekret `CRON_SECRET` w Actions musi być identyczny jak na Vercel. Zadania są trwałe, przejmowane z leasingiem i ponawiane z opóźnieniem. Odczyty listy i mapy oraz webhooki dodatkowo przyspieszają przetwarzanie; otwarta strona nie jest wymagana.
+
+**Ograniczenie hostingu:** Vercel Hobby Cron raz dziennie nie realizuje terminowego przekazywania ofert. GitHub może opóźniać harmonogram, więc nie zapewnia ścisłego czasu reakcji. Przed dwuminutowym pokazem uruchom Actions → KADR background jobs → Run workflow i poczekaj, aż proces działa. Dla gwarantowanego czasu reakcji potrzebny jest niezależny stale działający worker `npm run jobs` lub zewnętrzny harmonogram z odpowiednią gwarancją. Po opóźnieniu worker przydziela kolejną ofertę z pełnym nowym TTL, bez przywracania wygasłych rezerwacji.
+
+Do webhooka Resend skonfigurowanego w etapie III nadal wymagamy zdarzeń `email.delivered`, `email.bounced`, `email.failed`, `email.suppressed` i zgodnego `RESEND_WEBHOOK_SECRET`. Zdarzenia są weryfikowane na surowym body z kontrolą czasu podpisu. Zaślepki usług występują tylko w runnerze testów, nigdy jako fallback produkcji.
+
+Pokaz: zarezerwuj A1 i A2 na `waitlist-test`, zapisz kilka różnych `delivered+etykieta@resend.dev`, następnie `bounced@resend.dev` i kolejny doręczalny adres. Po upływie rezerwacji pokaż oferty, ich terminy i maile w panelu Resend. Wypisz jedną osobę w trakcie oferty, pozostaw inną bez zapłaty, a za kolejną zapłać punktami i kartą 4242 4242 4242 4242. Status zakupionego wpisu to `done`. Dla pokazania pojedynczego przekazania można utrzymać drugi fotel zajęty kolejną rezerwacją; zwolnienie obu miejsc oferuje je dwóm pierwszym osobom.
+
+### Dodatkowe zagrożenia i zabezpieczenia
+
+| Zagrożenie | Zabezpieczenie / granica |
+|---|---|
+| Dwóch workerów lub klient omijający FIFO | Blokada seansu w PostgreSQL, sekwencja FIFO, blokady foteli i atomowy zapis oferty/rezerwacji/zadania; jeden aktywny wpis dla pary seans/e-mail. |
+| Fałszywy, powtórzony lub spóźniony webhook Resend | SDK weryfikuje podpis i czas na surowym body; trwałe ID zdarzeń, terminalne odbicie, powiązanie z konkretnym ID maila. Późniejsze `delivered` nie przywraca miejsca. |
+| Resend przyjął mail, ale odpowiedź zginęła / webhook przyszedł pierwszy | Stały klucz idempotencji oferty, utrwalenie wiadomości i zdarzeń przed uzgodnieniem; retry nie generuje nowej treści/nowego klucza. Po 23 h brak ponownej wysyłki. |
+| Resend niedostępny, limit, niedoręczalny adres | Retry z opóźnieniem, niezmienny TTL, definitywny błąd lub odbicie zwalniają miejsce; awaria Resend nie odbiera już kupionego biletu. Dostawca widzi e-mail i dane seansu. |
+| Wypisanie/odbicie/wygaśnięcie równocześnie z płatnością | Wspólne blokady, odebranie właściciela fotela; po zakupie zachowanie biletu, po utracie rezerwacji zwrot karty i punktów. |
+| Spam i podszycie się pod cudzy e-mail | Walidacja, limit IP i wielkości kolejki, duplikaty ograniczone w bazie. Własność e-maila nie jest potwierdzana w szkolnym modelu; publiczne wdrożenie komercyjne wymaga weryfikacji adresu. |
+| Zgadnięcie/wyciek prywatnego linku i XSS w mailu | Losowe UUID v4, brak PII w odczytach/logach, kodowanie treści HTML, linki budowane wyłącznie z serwerowego `APP_URL`. Posiadacz linku może odczytać/wypisać wpis. |
+| Brak aktywnego workera | Trwałe zadania, ponowne przejęcie po leasingu, ręczny start Actions; jawne ograniczenie harmonogramu GitHub powyżej. |
+
+Testy `tests/waitlist.test.ts` są częścią `npm run test:api` i `npm run test:vercel`. Sprawdzają kontrakt, FIFO i współbieżność między instancjami, wypisanie, niezależnego workera, TTL, idempotencję wysyłki, podpisane odbicia (także przed zapisem ID maila), punkty, bilet i spóźniony zwrot. Testy korzystają wyłącznie z osobnej bazy zakończonej `_test` oraz zaślepek Stripe/Voucherify/Resend.

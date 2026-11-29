@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type Stripe from "stripe";
 import type { Prisma } from "../generated/prisma/client";
-import { databaseNow, lockSeat, transactionOptions } from "./booking";
+import { databaseNow, lockEvent, lockSeat, transactionOptions } from "./booking-locks";
 import { db } from "./db";
 import { ApiError } from "./errors";
 import { paymentConfig, stripe, stripeCall } from "./stripe";
@@ -85,7 +85,7 @@ export async function checkout(id: string, points?: number): Promise<{ url: stri
 }
 
 async function markProcessed(id: string) {
-  await db().stripeEvent.upsert({ where: { id }, create: { id }, update: { id } });
+  await db().$executeRaw`INSERT INTO "StripeEvent" (id) VALUES (${id}) ON CONFLICT (id) DO NOTHING`;
 }
 
 async function refund(attemptId: string) {
@@ -137,6 +137,7 @@ export async function processStripeEvent(event: Stripe.Event) {
   }
   if (session.payment_status === "paid" && session.status === "complete" && attempt.pointsUsed && attempt.pointsState !== "released") await debitPoints(attempt.id);
   const refundId = await db().$transaction(async (tx) => {
+    await lockEvent(tx, r.eventId);
     const seat = await lockSeat(tx, r.eventId, r.seatId);
     const now = await databaseNow(tx);
     if (await tx.stripeEvent.findUnique({ where: { id: event.id } })) return null;
@@ -150,6 +151,7 @@ export async function processStripeEvent(event: Stripe.Event) {
       if (!["paid", "refunded"].includes(payment.state)) {
         const ticket = await tx.ticket.findUnique({ where: { reservationId: r.id } });
         if (!ticket && seat.currentReservationId === r.id && r.expiresAt > now && (!payment.pointsUsed || payment.pointsState === "debited")) {
+          await tx.waitlistEntry.updateMany({ where: { reservationId: r.id, status: "offered" }, data: { status: "done" } });
           await tx.ticket.create({ data: { id: randomUUID(), reservationId: r.id, eventId: r.eventId, seatId: r.seatId, code: `KADR-${randomUUID().replaceAll("-", "").toUpperCase()}`, purchasedAt: now } });
           await tx.paymentAttempt.update({ where: { id: payment.id }, data: { paymentIntentId: intent, state: "paid" } });
           await tx.reservation.update({ where: { id: r.id }, data: { pointsUsed: payment.pointsUsed, loyaltyStatus: payment.loyaltyEnabled ? "pending" : "none" } });
@@ -163,7 +165,9 @@ export async function processStripeEvent(event: Stripe.Event) {
         }
       }
     }
-    await tx.stripeEvent.create({ data: { id: event.id } });
+    // A concurrent refund finishes outside the seat transaction and may have
+    // recorded the same event after our initial read. Both paths are idempotent.
+    await tx.$executeRaw`INSERT INTO "StripeEvent" (id) VALUES (${event.id}) ON CONFLICT (id) DO NOTHING`;
     return null;
   }, transactionOptions);
   if (refundId) { await refund(refundId); await wakeExpiry(attempt.id); await markProcessed(event.id); }

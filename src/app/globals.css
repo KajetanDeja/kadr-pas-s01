@@ -206,3 +206,14 @@ input:disabled { color: #665e58; background: #eee7df; }
   .booking-details { border-color: #777; }
   .ticket-code > strong { font-size: 18px; }
 }
+
+.waitlist-panel { margin: 20px 0; padding: 18px; border: 1px solid var(--line); background: #f4ede5; }
+.waitlist-panel h3 { font-size: 21px; margin: 0 0 12px; }
+.waitlist-panel p { margin: 12px 0; line-height: 1.6; }
+.waitlist-panel .primary-button { display: block; text-align: center; text-decoration: none; margin-top: 16px; }
+.waitlist-panel a { overflow-wrap: anywhere; }
+.waitlist-panel form { margin-top: 16px; }
+
+.small-map .seat-row { grid-template-columns: 24px repeat(2, 44px) 24px; }
+.small-map .row-label:last-child { grid-column: auto; }
+.map-scroll-hint.compact-hint { display: none; }

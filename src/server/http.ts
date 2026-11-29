@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { ApiError } from "./errors";
-import { checkoutInput, reservationInput } from "./validation";
+import { checkoutInput, reservationInput, waitlistInput } from "./validation";
 
 export function json(data: unknown, status = 200, headers?: Record<string, string>) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store, max-age=0", ...headers } });
@@ -51,5 +51,15 @@ export async function readCheckoutInput(request: Request) {
   try { body = JSON.parse(raw); } catch { throw new ApiError(400, "INVALID_JSON", "Niepoprawny JSON."); }
   const parsed = checkoutInput.safeParse(body);
   if (!parsed.success) throw new ApiError(400, "INVALID_POINTS", "Punkty muszą być nieujemną liczbą całkowitą.");
+  return parsed.data;
+}
+
+export async function readWaitlistInput(request: Request) {
+  if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) throw new ApiError(415, "JSON_REQUIRED", "Wyślij dane jako application/json.");
+  const raw = await readRawBody(request, 4096);
+  let body: unknown;
+  try { body = JSON.parse(raw); } catch { throw new ApiError(400, "INVALID_JSON", "Niepoprawny JSON."); }
+  const parsed = waitlistInput.safeParse(body);
+  if (!parsed.success) throw new ApiError(400, "INVALID_INPUT", "Podaj poprawne imię i adres e-mail.");
   return parsed.data;
 }

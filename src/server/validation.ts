@@ -9,6 +9,8 @@ export const reservationInput = z.object({
   customerName: z.string().max(160).transform((s) => s.normalize("NFC").trim().replace(/\s+/g, " ")).pipe(z.string().min(1).max(100)),
   email: customerEmail
 }).strict();
+export const waitlistInput = reservationInput.pick({ email: true, customerName: true });
+export type WaitlistInput = z.infer<typeof waitlistInput>;
 export type ReservationInput = z.infer<typeof reservationInput>;
 export const reservationId = z.uuid();
 export function fingerprint(input: ReservationInput) {

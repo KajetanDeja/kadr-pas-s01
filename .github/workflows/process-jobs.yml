@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
-      - name: Process pending loyalty and ticket email jobs
+      - name: Process waitlist, payment expiry, loyalty and email jobs
         env:
           APP_URL: https://kadr-pas-s01.vercel.app
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
@@ -28,13 +28,22 @@ jobs:
             echo "Missing CRON_SECRET repository secret"
             exit 1
           fi
-          for attempt in 1 2 3 4 5; do
-            result="$(curl --silent --show-error --fail --max-time 65 \
-              --proto '=https' \
-              --header "Authorization: Bearer $CRON_SECRET" \
-              "$APP_URL/api/internal/jobs")"
-            echo "$result"
-            if jq -e '.completed == 0 and .retried == 0' <<< "$result" > /dev/null; then
-              break
-            fi
+          # Keep processing between the five-minute scheduled starts. This also
+          # handles the two-minute demonstration TTL without Vercel Cron.
+          # GitHub may delay scheduled starts; this is not a real-time SLA.
+          while (( SECONDS < 280 )); do
+            for attempt in 1 2 3 4 5; do
+              if ! result="$(curl --silent --show-error --fail --max-time 25 \
+                --proto '=https' \
+                --header "Authorization: Bearer $CRON_SECRET" \
+                "$APP_URL/api/internal/jobs")"; then
+                echo "Jobs endpoint temporarily unavailable; retrying next cycle"
+                break
+              fi
+              echo "$result"
+              if jq -e '.completed == 0 and .retried == 0' <<< "$result" > /dev/null; then
+                break
+              fi
+            done
+            sleep 10
           done

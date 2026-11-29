@@ -23,6 +23,7 @@ export async function startFakeServices() {
     }
     if (url.pathname.startsWith("/resend/")) {
       if (req.headers.authorization !== "Bearer re_automated") { send({}, 401); return; }
+      if (control.mailStatus) { send({}, Number(control.mailStatus)); return; }
       if (control.failMail) { send({}, 503); return; }
       if (url.pathname === "/resend/emails" && req.method === "POST") {
         const key = String(req.headers["idempotency-key"]);

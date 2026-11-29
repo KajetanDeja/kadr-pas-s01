@@ -11,8 +11,8 @@ after(()=>db.$disconnect());
 test("A1: nieistniejący seans zwraca 404, API nie ujawnia PII, odpowiedzi no-store", async () => {
   const missing = await request("/api/events/nie-ma-takiego");
   assert.equal(missing.status,404); assert.equal(missing.data.error.code,"EVENT_NOT_FOUND");
-  const list = await request("/api/events"); success(list); assert.equal(list.data.length,3);
-  assert.equal((await db.eventSeat.count()),240);
+  const list = await request("/api/events"); success(list); assert.equal(list.data.length,4);
+  assert.equal((await db.eventSeat.count()),242);
   for (const event of list.data) {
     const result = await request(`/api/events/${event.id}`); success(result);
     assert.equal(result.response.headers.get("cache-control"),"no-store, max-age=0");
@@ -151,7 +151,7 @@ test("Seanse w tej samej sali mają osobną zajętość; seed nie usuwa historii
   const a=await reserve();success(a);success(await buy(a.data.reservationId));
   success(await reserve(input("F7","other@example.com","ostatnie-swiatlo")));
   await seed(db);await seed(db);
-  assert.equal(await db.eventSeat.count(),240);assert.equal(await db.reservation.count(),2);assert.equal(await db.ticket.count(),1);
+  assert.equal(await db.eventSeat.count(),242);assert.equal(await db.reservation.count(),2);assert.equal(await db.ticket.count(),1);
 });
 test("Limiter czyści stare wpisy, odrzuca fałszywe proxy i nie ufa XFF", async () => {
   await db.rateLimit.create({data:{key:"stale",attempts:1,expiresAt:new Date(Date.now()-120000)}});

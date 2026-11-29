@@ -4,7 +4,8 @@ import { db } from "./db";
 import { ApiError } from "./errors";
 import { earnedPoints } from "../lib/loyalty";
 import { changePoints, releasePoints } from "./loyalty";
-import { sendTicket } from "./mail";
+import { sendTicket, sendOffer } from "./mail";
+import { sweepWaitlists } from "./waitlist";
 import { processStripeEvent } from "./payments";
 import { stripe, stripeCall } from "./stripe";
 
@@ -45,6 +46,7 @@ async function expire(id: string) {
 }
 
 export async function runJobs(limit = 5, reservationId?: string) {
+  await sweepWaitlists();
   let completed = 0, retried = 0;
   for (let i = 0; i < limit; i++) {
     const token = randomUUID();
@@ -58,7 +60,10 @@ export async function runJobs(limit = 5, reservationId?: string) {
     const job = claimed[0];
     if (!job) break;
     try {
-      if (job.kind === "fulfill") await fulfill(job.targetId); else await expire(job.targetId);
+      if (job.kind === "fulfill") await fulfill(job.targetId);
+      else if (job.kind === "offer") await sendOffer(job.targetId);
+      else if (job.kind === "expire") await expire(job.targetId);
+      else throw new Error("UnknownJobKind");
       await db().workItem.updateMany({ where: { id: job.id, token }, data: { state: "done", token: null, leaseUntil: null, lastError: null } });
       completed++;
     } catch (e) {

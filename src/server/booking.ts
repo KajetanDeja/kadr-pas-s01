@@ -1,29 +1,19 @@
 import { randomUUID } from "node:crypto";
-import type { Prisma } from "../generated/prisma/client";
 import { config } from "./config";
 import { db } from "./db";
 import { ApiError } from "./errors";
 import { fingerprint, type ReservationInput } from "./validation";
 
-type Tx = Prisma.TransactionClient;
-export async function databaseNow(tx: Tx = db()) {
-  const [row] = await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
-  return row.now;
-}
-export async function lockSeat(tx: Tx, eventId: string, seatId: string) {
-  const seats = await tx.$queryRaw<{ currentReservationId: string | null }[]>`
-    SELECT "currentReservationId" FROM "EventSeat"
-    WHERE "eventId" = ${eventId} AND "seatId" = ${seatId} FOR UPDATE
-  `;
-  if (!seats[0]) throw new ApiError(404, "SEAT_NOT_FOUND", "Nie znaleziono seansu lub fotela.");
-  return seats[0];
-}
-export const transactionOptions = { maxWait: 10000, timeout: 15000 };
+export { databaseNow, lockSeat, transactionOptions } from "./booking-locks";
+import { databaseNow, lockEvent, lockSeat, transactionOptions } from "./booking-locks";
+import { advanceEvent } from "./waitlist";
 
 export async function reserve(input: ReservationInput) {
+  await advanceEvent(input.eventId);
   const ttl = config().RESERVATION_TTL_SECONDS;
   const identity = fingerprint(input);
   return db().$transaction(async (tx) => {
+    await lockEvent(tx, input.eventId);
     const seat = await lockSeat(tx, input.eventId, input.seatId);
     // clock_timestamp(), nie transaction_timestamp(): czas liczony PO oczekiwaniu na blokadę.
     const now = await databaseNow(tx);
@@ -33,6 +23,9 @@ export async function reserve(input: ReservationInput) {
         if (current.fingerprint === identity) return { reservationId: current.id, expiresAt: current.expiresAt.toISOString(), amount: current.amount, serverNow: now };
         throw new ApiError(409, "SEAT_TAKEN", "Ktoś właśnie zajął ten fotel. Wybierz inne miejsce.");
       }
+    }
+    if (await tx.waitlistEntry.count({ where: { eventId: input.eventId, status: "waiting" } })) {
+      throw new ApiError(409, "WAITLIST_PRIORITY", "Zwolnione miejsca czekają na osoby z listy oczekujących.");
     }
     const event = await tx.event.findUniqueOrThrow({ where: { id: input.eventId } });
     const reservation = await tx.reservation.create({ data: {
@@ -58,6 +51,7 @@ export async function purchase(id: string) {
 }
 
 export async function getEvent(id: string) {
+  await advanceEvent(id);
   const event = await db().event.findUnique({ where: { id } });
   if (!event) throw new ApiError(404, "EVENT_NOT_FOUND", "Nie znaleziono seansu.");
   const seats = await db().$queryRaw<{ seatId: string }[]>`
@@ -67,7 +61,8 @@ export async function getEvent(id: string) {
     WHERE s."eventId" = ${id} AND (t.id IS NOT NULL OR r."expiresAt" > clock_timestamp())
     ORDER BY s."seatId"
   `;
-  return { event, takenSeats: seats.map((s) => s.seatId) };
+  const allSeats = await db().eventSeat.findMany({ where: { eventId: id }, select: { seatId: true }, orderBy: { seatId: "asc" } });
+  return { event, takenSeats: seats.map((s) => s.seatId), seats: allSeats.map(s => s.seatId), soldOut: allSeats.length > 0 && seats.length === allSeats.length };
 }
 
 export async function getReservation(id: string) {

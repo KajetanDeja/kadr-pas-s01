@@ -44,6 +44,8 @@ export async function buy(id: string, server = base) {
 }
 export async function reset() {
   await db.workItem.deleteMany();
+  await db.offerDelivery.deleteMany();
+  await db.waitlistEntry.deleteMany();
   await db.deliveryEvent.deleteMany();
   await db.delivery.deleteMany();
   await db.loyaltyOperation.deleteMany();

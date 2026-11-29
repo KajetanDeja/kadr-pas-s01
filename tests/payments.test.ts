@@ -291,3 +291,18 @@ test("A: Checkout ma osobny współdzielony limit, nie blokuje webhooków", asyn
   success(await reserve(input("F8")));
   success(await webhook({ id: `evt_${randomUUID()}`, livemode: false, type: "payment_intent.created", data: { object: {} } }));
 });
+
+test("B: concurrent refund completion and duplicate event recording remain idempotent", async () => {
+  for (let run = 0; run < 4; run++) {
+    if (run) await reset();
+    const { r, session } = await prepared();
+    await db.$executeRaw`UPDATE "Reservation" SET "createdAt" = clock_timestamp() - interval '1 hour', "expiresAt" = clock_timestamp() - interval '1 millisecond' WHERE id = ${r.data.reservationId}::uuid`;
+    const other = await reserve(input("F7", "other@example.com")); success(other);
+    const same = completed(session);
+    const results = await Promise.all(Array.from({ length: 8 }, (_, i) => webhook(i < 6 ? same : completed(session), i % 2 ? base : second)));
+    results.forEach(success);
+    assert.equal((await fakeState()).refunds.length, 1);
+    assert.equal(await db.ticket.count(), 0);
+    assert.equal((await request(`/api/reservations/${r.data.reservationId}`)).data.refundStatus, "refunded");
+  }
+});

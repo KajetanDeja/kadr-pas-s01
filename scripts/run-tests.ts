@@ -66,7 +66,7 @@ try {
   fakeServices = await startFakeServices();
   await start(3101);
   if (mode !== "ttl120") await start(3102);
-  await run(["--import", "tsx", "--test", ...(mode === "ttl120" ? ["tests/ttl120.test.ts"] : ["--test-concurrency=1", "tests/api.test.ts", "tests/payments.test.ts", "tests/loyalty.test.ts"])]);
+  await run(["--import", "tsx", "--test", ...(mode === "ttl120" ? ["tests/ttl120.test.ts"] : ["--test-concurrency=1", "tests/api.test.ts", "tests/payments.test.ts", "tests/loyalty.test.ts", "tests/waitlist.test.ts"])]);
 } catch (e) {
   console.error(e instanceof Error ? e.message : "Błąd testów."); process.exitCode = 1;
 } finally {

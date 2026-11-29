@@ -11,3 +11,10 @@ export interface ReservationView {
   checkoutLocked: boolean;
   emailStatus: "none" | "pending" | "sending" | "accepted" | "delivered" | "bounced" | "failed" | "review";
 }
+
+export interface WaitlistView {
+  status: "waiting" | "offered" | "done" | "missed" | "left";
+  position: number;
+  reservationId?: string;
+  offerExpiresAt?: string;
+}

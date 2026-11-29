@@ -3,6 +3,7 @@ import { z } from "zod";
 import { config } from "./config";
 import { db } from "./db";
 import { ApiError } from "./errors";
+import { getWaitlist, rejectOffer } from "./waitlist";
 
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 const money = (amount: number) => new Intl.NumberFormat("pl-PL", { style: "currency", currency: "PLN" }).format(amount / 100);
@@ -70,4 +71,63 @@ export async function processResendWebhook(raw: string, headers: Headers) {
   const providerId = parsed.data.data.email_id;
   await db().deliveryEvent.upsert({ where: { id: headers.get("svix-id")! }, create: { id: headers.get("svix-id")!, providerId, state, occurredAt: new Date(parsed.data.created_at) }, update: {} });
   await applyDeliveryEvents(providerId);
+  await applyOfferEvents(providerId);
+}
+
+async function applyOfferEvents(providerId: string) {
+  const events = await db().deliveryEvent.findMany({ where: { providerId }, orderBy: { occurredAt: "asc" } });
+  for (const event of events) {
+    await db().offerDelivery.updateMany({
+      where: { providerId, state: { notIn: ["bounced", "failed"] }, OR: [{ lastEventAt: null }, { lastEventAt: { lte: event.occurredAt } }, ...(event.state === "bounced" || event.state === "failed" ? [{}] : [])] },
+      data: { state: event.state, lastEventAt: event.occurredAt }
+    });
+  }
+  const delivery = await db().offerDelivery.findUnique({ where: { providerId } });
+  if (delivery && ["bounced", "failed"].includes(delivery.state)) await rejectOffer(delivery.waitlistId);
+}
+
+export async function sendOffer(waitlistId: string) {
+  const view = await getWaitlist(waitlistId);
+  if (view.status !== "offered") return;
+  const settings = config();
+  if (!settings.RESEND_API_KEY || !settings.APP_URL) throw unavailable();
+  const entry = await db().waitlistEntry.findUniqueOrThrow({ where: { id: waitlistId }, include: { reservation: { include: { event: true } }, delivery: true } });
+  const r = entry.reservation;
+  let delivery = entry.delivery;
+  if (!r || !delivery || entry.status !== "offered") return;
+  if (["bounced", "failed"].includes(delivery.state)) { await rejectOffer(waitlistId); return; }
+  if (["accepted", "delivered"].includes(delivery.state)) return;
+  if (!delivery.request) {
+    const until = new Intl.DateTimeFormat("pl-PL", { dateStyle: "long", timeStyle: "medium", timeZone: "Europe/Warsaw" }).format(r.expiresAt);
+    const when = new Intl.DateTimeFormat("pl-PL", { dateStyle: "long", timeStyle: "short", timeZone: "Europe/Warsaw" }).format(r.event.startsAt);
+    const link = `${new URL(settings.APP_URL).origin}/platnosc/${r.id}`;
+    const leave = `${new URL(settings.APP_URL).origin}/lista/${waitlistId}`;
+    const lines = ["Zwolniło się miejsce — Kino KADR", r.event.title, when, `${r.event.hall}, fotel ${r.seatId}`, `Rezerwacja czeka do: ${until} (Europe/Warsaw)`, `Cena biletu: ${money(r.amount)}`, "Możesz zapłacić kartą i punktami, tak jak przy zwykłej rezerwacji.", `Przejdź do płatności: ${link}`, `Sprawdź listę lub wypisz się: ${leave}`];
+    const body = { from: settings.RESEND_FROM, to: [entry.email], subject: `Zwolniło się miejsce: ${r.event.title}`, text: lines.join("\n"), html: `<div lang="pl" style="font-family:Arial,sans-serif;max-width:560px;margin:auto;padding:24px"><h1>Zwolniło się miejsce</h1>${lines.slice(1, 7).map(line => `<p>${escapeHtml(line)}</p>`).join("")}<p><a href="${escapeHtml(link)}">Zapłać za rezerwację</a></p><p><a href="${escapeHtml(leave)}">Lista oczekujących i wypisanie</a></p></div>` };
+    delivery = await db().offerDelivery.update({ where: { waitlistId }, data: { request: body } });
+  }
+  // Never generate a new message after Resend's 24 h idempotency retention.
+  if (delivery.firstSentAt && Date.now() - delivery.firstSentAt.getTime() > 23 * 60 * 60 * 1000) { await rejectOffer(waitlistId); return; }
+  await db().offerDelivery.update({ where: { waitlistId }, data: { state: "sending", firstSentAt: delivery.firstSentAt ?? new Date() } });
+  const transport = (globalThis as typeof globalThis & { kadrServiceFetch?: typeof fetch }).kadrServiceFetch ?? fetch;
+  let response: Response;
+  try {
+    response = await transport("https://api.resend.com/emails", {
+      method: "POST", redirect: "error", headers: { Authorization: `Bearer ${settings.RESEND_API_KEY}`, "Content-Type": "application/json", "Idempotency-Key": `waitlist:${waitlistId}` },
+      body: JSON.stringify(delivery.request), signal: AbortSignal.timeout(5000)
+    });
+  } catch { throw unavailable(); }
+  if (!response.ok) {
+    // Authentication errors, quotas and outages are retried within the offer TTL.
+    // A definitive invalid recipient/request skips this entry immediately.
+    if ([400, 422].includes(response.status)) {
+      await db().offerDelivery.update({ where: { waitlistId }, data: { state: "failed" } });
+      await rejectOffer(waitlistId); return;
+    }
+    throw unavailable();
+  }
+  const { id } = z.object({ id: z.string().min(1) }).parse(await response.json());
+  await db().offerDelivery.update({ where: { waitlistId }, data: { providerId: id, state: "accepted" } });
+  // Includes a bounce received before the send response was committed.
+  await applyOfferEvents(id);
 }

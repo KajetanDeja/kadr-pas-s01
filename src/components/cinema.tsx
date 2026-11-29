@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { CinemaEvent, ReservationView } from "@/lib/types";
 import { api, RequestError } from "@/lib/client-api";
+import { WaitlistPanel } from "./waitlist";
 import { FilmArt } from "./film-art";
 import { earnedPoints, maxPoints } from "@/lib/loyalty";
 
@@ -17,6 +18,8 @@ function remember(id: string | null) { try { if (id) localStorage.setItem(storag
 export function Cinema({ initialReservationId, returnMode }: { initialReservationId?: string; returnMode?: "success" | "cancel" }) {
   const [events, setEvents] = useState<CinemaEvent[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<CinemaEvent | null>(null);
+  const [mapSeats, setMapSeats] = useState<string[]>([]);
+  const [soldOut, setSoldOut] = useState(false);
   const [taken, setTaken] = useState<string[]>([]);
   const [selectedSeat, setSelectedSeat] = useState<string | null>(null);
   const [reservation, setReservation] = useState<ReservationView | null>(null);
@@ -68,21 +71,22 @@ export function Cinema({ initialReservationId, returnMode }: { initialReservatio
   }, [loadAttempt, initialReservationId]);
 
   const refreshMap = useCallback(async (event: CinemaEvent) => {
-    const { data } = await api<{ event: CinemaEvent; takenSeats: string[] }>(`/api/events/${encodeURIComponent(event.id)}`);
-    return data.takenSeats;
+    const { data } = await api<{ event: CinemaEvent; takenSeats: string[]; seats: string[]; soldOut: boolean }>(`/api/events/${encodeURIComponent(event.id)}`);
+    return data;
   }, []);
 
   useEffect(() => {
     if (!selectedEvent) return;
     let alive = true, pending = false;
-    setMapLoading(true); setTaken([]); setMapError("");
+    setMapLoading(true); setTaken([]); setSoldOut(false); setMapSeats([]); setMapError("");
     const update = async () => {
       if (pending) return;
       pending = true;
       try {
-        const seats = await refreshMap(selectedEvent);
+        const map = await refreshMap(selectedEvent);
+        const seats = map.takenSeats;
         if (!alive) return;
-        setTaken(seats); setMapError("");
+        setTaken(seats); setMapSeats(map.seats); setSoldOut(map.soldOut); setMapError("");
         if (!reservationRef.current) setSelectedSeat((current) => {
           if (current && seats.includes(current)) { setError("Ktoś właśnie zajął wybrany fotel. Wybierz inne miejsce."); return null; }
           return current;
@@ -188,7 +192,7 @@ export function Cinema({ initialReservationId, returnMode }: { initialReservatio
       setError(message(e));
       if (e instanceof RequestError && e.status === 409) {
         setSelectedSeat(null);
-        try { setTaken(await refreshMap(selectedEvent)); } catch { /* error already visible */ }
+        try { setTaken((await refreshMap(selectedEvent)).takenSeats); } catch { /* error already visible */ }
       }
     } finally { inFlight.current = false; setBusy(false); }
   }
@@ -250,14 +254,16 @@ export function Cinema({ initialReservationId, returnMode }: { initialReservatio
           </section>
 
           <section className="hall-section" aria-labelledby="hall-title">
-            <div className="section-heading"><h2 id="hall-title">Wybierz miejsce</h2><span className="hall-label">{selectedEvent?.hall} · 80 foteli</span></div>
+            <div className="section-heading"><h2 id="hall-title">Wybierz miejsce</h2><span className="hall-label">{selectedEvent?.hall} · {mapSeats.length} foteli</span></div>
             <div className="hall-panel" aria-busy={mapLoading}>
               <div className="screen" aria-hidden="true"><div/><span>Ekran</span></div>
               {mapError && <div className="notice map-notice" role="status">{mapError} Mapa może być nieaktualna.</div>}
-              <p className="map-scroll-hint" id="map-scroll-hint">Przesuń mapę w bok, aby zobaczyć pozostałe fotele.</p>
-              {mapLoading ? <div className="map-loading" role="status">Sprawdzamy wolne fotele…</div> : <div className="map-scroll" role="region" aria-label={`Mapa foteli — ${selectedEvent?.hall}`} aria-describedby="map-scroll-hint" tabIndex={0}><div className="seat-map">
-                {rows.map((r,ri)=><div className="seat-row" key={r}><span className="row-label" aria-hidden="true">{r}</span>{Array.from({length:10},(_,i)=>{
-                  const id = `${r}${i+1}`, own = reservation?.status !== "expired" && reservation?.seatId === id;
+              <p className={`map-scroll-hint ${mapSeats.length === 2 ? "compact-hint" : ""}`} id="map-scroll-hint">Przesuń mapę w bok, aby zobaczyć pozostałe fotele.</p>
+              {mapLoading ? <div className="map-loading" role="status">Sprawdzamy wolne fotele…</div> : <div className="map-scroll" role="region" aria-label={`Mapa foteli — ${selectedEvent?.hall}`} aria-describedby="map-scroll-hint" tabIndex={0}><div className={`seat-map ${mapSeats.length === 2 ? "small-map" : ""}`}>
+                {rows.filter(r => mapSeats.some(seat => seat.startsWith(r))).map((r,ri)=><div className="seat-row" key={r}><span className="row-label" aria-hidden="true">{r}</span>{Array.from({length:10},(_,i)=>{
+                  const id = `${r}${i+1}`;
+                  if (!mapSeats.includes(id)) return null;
+                  const own = reservation?.status !== "expired" && reservation?.seatId === id;
                   const selected = selectedSeat === id && (!reservation || own), occupied = taken.includes(id) && !own;
                   return <button key={id} type="button" className={`seat ${selected ? "chosen-seat" : ""} ${occupied ? "taken-seat" : ""} ${i===4 ? "aisle-after" : ""}`} data-seat={id} aria-label={`Rząd ${r}, miejsce ${i+1}${occupied ? ", zajęte" : selected ? ", wybrane" : ", dostępne"}`} aria-pressed={selected} disabled={occupied || !!reservation || busy} onKeyDown={(e)=>seatKey(e,ri*10+i)} onClick={()=>{setSelectedSeat(id);setError("");}}><span className="seat-number">{i+1}</span>{(occupied || selected) && <span className="seat-state" aria-hidden="true">{occupied ? "×" : "✓"}</span>}</button>;
                 })}<span className="row-label" aria-hidden="true">{r}</span></div>)}
@@ -274,7 +280,8 @@ export function Cinema({ initialReservationId, returnMode }: { initialReservatio
           <dl className="booking-details"><div><dt>Godzina</dt><dd>{selectedEvent && time(selectedEvent.startsAt)}</dd></div><div><dt>Sala</dt><dd>{selectedEvent?.hall.replace("Sala ", "")}</dd></div><div><dt>Rząd</dt><dd>{row ?? "—"}</dd></div><div><dt>Fotel</dt><dd>{seatNumber ?? "—"}</dd></div></dl>
           <p className="booking-price">{purchased ? "Zapłacono" : "Cena biletu"}: <strong>{money(reservation?.amount ?? selectedEvent?.price ?? 0)}</strong></p>
           {!reservation ? <>
-            <p className="reservation-explainer">Wybierz fotel i podaj dane. Po rezerwacji zapłać kartą przed końcem odliczania.</p>
+            {selectedEvent && <WaitlistPanel key={selectedEvent.id} eventId={selectedEvent.id} soldOut={soldOut}/>}
+            {!soldOut && <><p className="reservation-explainer">Wybierz fotel i podaj dane. Po rezerwacji zapłać kartą przed końcem odliczania.</p>
             <form onSubmit={submit} aria-label="Rezerwacja fotela">
               <p className="form-caption">{selectedSeat ? `Twój wybór: Rząd ${row}, miejsce ${seatNumber}` : "Najpierw wybierz wolny fotel na mapie."}</p>
               <label htmlFor="customer-name">Twoje imię</label><input id="customer-name" name="customerName" placeholder="np. Aleksandra" autoComplete="given-name" value={name} onChange={(e)=>setName(e.target.value)} required maxLength={100} disabled={busy}/>
@@ -282,7 +289,7 @@ export function Cinema({ initialReservationId, returnMode }: { initialReservatio
               {loyaltyHint}
               <button className="primary-button" type="submit" disabled={!selectedSeat || mapLoading || busy}>{busy ? "Rezerwujemy fotel…" : "Zarezerwuj"}</button>
               <p className="privacy-note">E-mail służy obsłudze rezerwacji, konta punktowego i wysyłce biletu.</p>
-            </form>
+            </form></>}
           </> : purchased ? <div className="ticket-content">
             <p className="ticket-confirmation">Zakup potwierdzony.</p>
             <div className="ticket-code"><span>Kod biletu</span><strong data-testid="ticket-code">{reservation.code}</strong><p>Zachowaj kod lub wydrukuj bilet.</p></div>
