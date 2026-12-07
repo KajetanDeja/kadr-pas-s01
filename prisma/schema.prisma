@@ -40,6 +40,8 @@ model Reservation {
   customerName String
   email        String
   fingerprint  String
+  partnerId    String?
+  paymentAccessId String? @unique @db.Uuid
   amount       Int
   pointsUsed   Int       @default(0)
   pointsEarned Int       @default(0)
@@ -54,6 +56,45 @@ model Reservation {
   waitlist     WaitlistEntry?
   @@unique([id, eventId, seatId])
   @@index([eventId, seatId, expiresAt])
+}
+
+model PartnerIdempotency {
+  partnerId      String
+  key            String
+  fingerprint    String
+  reservationId  String   @db.Uuid
+  expiresAt      DateTime @db.Timestamptz(3)
+  @@id([partnerId, key])
+  @@index([expiresAt])
+}
+
+model PartnerWebhook {
+  id         String    @id @db.Uuid
+  partnerId  String
+  url        String
+  secret     String
+  disabledAt DateTime? @db.Timestamptz(3)
+  deliveries PartnerWebhookDelivery[]
+  @@index([partnerId, disabledAt])
+}
+
+model PartnerEvent {
+  id            String   @id @db.Uuid
+  reservationId String   @db.Uuid
+  type          String
+  createdAt     DateTime @db.Timestamptz(3)
+  data          Json
+  deliveries    PartnerWebhookDelivery[]
+  @@unique([reservationId, type])
+}
+
+model PartnerWebhookDelivery {
+  id        String         @id @db.Uuid
+  eventId   String         @db.Uuid
+  webhookId String         @db.Uuid
+  event     PartnerEvent   @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  webhook   PartnerWebhook @relation(fields: [webhookId], references: [id], onDelete: Restrict)
+  @@unique([eventId, webhookId])
 }
 
 model Ticket {

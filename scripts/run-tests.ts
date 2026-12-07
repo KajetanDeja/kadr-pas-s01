@@ -27,7 +27,8 @@ const env: NodeJS.ProcessEnv = {
   STRIPE_SECRET_KEY: "sk_test_automated", STRIPE_WEBHOOK_SECRET: "whsec_automated", APP_URL: "http://127.0.0.1:3101",
   VOUCHERIFY_APPLICATION_ID: "test_app", VOUCHERIFY_SECRET_KEY: "test_secret", VOUCHERIFY_API_URL: "https://api.voucherify.io", VOUCHERIFY_CAMPAIGN_ID: "camp_test",
   RESEND_API_KEY: "re_automated", RESEND_FROM: "onboarding@resend.dev", RESEND_WEBHOOK_SECRET: `whsec_${Buffer.from("automated-secret-for-resend-tests").toString("base64")}`,
-  CRON_SECRET: randomBytes(32).toString("hex")
+  CRON_SECRET: randomBytes(32).toString("hex"),
+  PARTNER_A_API_KEY: randomBytes(32).toString("hex"), PARTNER_B_API_KEY: randomBytes(32).toString("hex")
 };
 const children: ChildProcess[] = [];
 function run(args: string[]) {
@@ -66,7 +67,7 @@ try {
   fakeServices = await startFakeServices();
   await start(3101);
   if (mode !== "ttl120") await start(3102);
-  await run(["--import", "tsx", "--test", ...(mode === "ttl120" ? ["tests/ttl120.test.ts"] : ["--test-concurrency=1", "tests/api.test.ts", "tests/payments.test.ts", "tests/loyalty.test.ts", "tests/waitlist.test.ts"])]);
+  await run(["--import", "tsx", "--test", ...(mode === "ttl120" ? ["tests/ttl120.test.ts"] : ["--test-concurrency=1", "tests/api.test.ts", "tests/payments.test.ts", "tests/loyalty.test.ts", "tests/waitlist.test.ts", "tests/partners.test.ts"])]);
 } catch (e) {
   console.error(e instanceof Error ? e.message : "Błąd testów."); process.exitCode = 1;
 } finally {

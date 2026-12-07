@@ -30,6 +30,8 @@ services:
       RESEND_FROM: ${RESEND_FROM:-onboarding@resend.dev}
       RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
       CRON_SECRET: ${CRON_SECRET:-}
+      PARTNER_A_API_KEY: ${PARTNER_A_API_KEY:-}
+      PARTNER_B_API_KEY: ${PARTNER_B_API_KEY:-}
     depends_on:
       db: { condition: service_healthy }
     restart: unless-stopped

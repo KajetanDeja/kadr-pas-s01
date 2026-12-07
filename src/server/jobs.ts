@@ -8,6 +8,7 @@ import { sendTicket, sendOffer } from "./mail";
 import { sweepWaitlists } from "./waitlist";
 import { processStripeEvent } from "./payments";
 import { stripe, stripeCall } from "./stripe";
+import { deliverPartnerEvent, expirePartnerReservation } from "./partner-webhooks";
 
 async function fulfill(id: string) {
   const r = await db().reservation.findUniqueOrThrow({ where: { id }, include: { ticket: true } });
@@ -63,6 +64,8 @@ export async function runJobs(limit = 5, reservationId?: string) {
       if (job.kind === "fulfill") await fulfill(job.targetId);
       else if (job.kind === "offer") await sendOffer(job.targetId);
       else if (job.kind === "expire") await expire(job.targetId);
+      else if (job.kind === "partner-expiry") await expirePartnerReservation(job.targetId);
+      else if (job.kind === "partner-webhook") await deliverPartnerEvent(job.targetId);
       else throw new Error("UnknownJobKind");
       await db().workItem.updateMany({ where: { id: job.id, token }, data: { state: "done", token: null, leaseUntil: null, lastError: null } });
       completed++;

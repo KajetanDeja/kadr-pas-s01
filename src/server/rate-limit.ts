@@ -30,15 +30,19 @@ export function clientKey(headers: Headers, secret?: string, vercelDeployment = 
 
 export async function limitReservation(headers: Headers, scope = "reservation") {
   const key = `${scope}:${clientKey(headers, config().TRUSTED_PROXY_SECRET, isVercelDeployment())}`;
+  await limitRequests(key, 20, 10);
+}
+
+export async function limitRequests(key: string, max: number, seconds: number) {
   // Usuwanie oportunistyczne, również po 429. W spoczynku tabela nie rośnie.
   await db().$executeRaw`DELETE FROM "RateLimit" WHERE "expiresAt" < clock_timestamp() - interval '1 minute'`;
   const [bucket] = await db().$queryRaw<{ attempts: number; retry: number }[]>`
     INSERT INTO "RateLimit" ("key", "attempts", "expiresAt")
-    VALUES (${key}, 1, clock_timestamp() + interval '10 seconds')
+    VALUES (${key}, 1, clock_timestamp() + ${seconds} * interval '1 second')
     ON CONFLICT ("key") DO UPDATE SET
       "attempts" = CASE WHEN "RateLimit"."expiresAt" <= clock_timestamp() THEN 1 ELSE LEAST("RateLimit"."attempts" + 1, 1000000) END,
-      "expiresAt" = CASE WHEN "RateLimit"."expiresAt" <= clock_timestamp() THEN clock_timestamp() + interval '10 seconds' ELSE "RateLimit"."expiresAt" END
+      "expiresAt" = CASE WHEN "RateLimit"."expiresAt" <= clock_timestamp() THEN clock_timestamp() + ${seconds} * interval '1 second' ELSE "RateLimit"."expiresAt" END
     RETURNING "attempts", GREATEST(1, CEIL(EXTRACT(EPOCH FROM ("expiresAt" - clock_timestamp()))))::int AS retry
   `;
-  if (bucket.attempts > 20) throw new ApiError(429, "RATE_LIMITED", "Za dużo prób. Odczekaj chwilę i spróbuj ponownie.", { "Retry-After": String(bucket.retry) });
+  if (bucket.attempts > max) throw new ApiError(429, "RATE_LIMITED", "Za dużo prób. Odczekaj chwilę i spróbuj ponownie.", { "Retry-After": String(bucket.retry) });
 }

@@ -5,6 +5,7 @@ export async function startFakeServices() {
   type Card = { code: string; campaign_id: string; active: boolean; loyalty_card: { balance: number }; email: string };
   const cards: Card[] = [], transactions: { source_id: string; member: string; details: { balance: { points: number } } }[] = [];
   const emails = new Map<string, { id: string; body: Record<string, unknown> }>();
+  const partnerHooks: { path: string; raw: string; timestamp: unknown; signature: unknown }[] = [];
   let calls = 0;
   let control: Record<string, unknown> = {};
   const server = createServer(async (req, res) => {
@@ -14,8 +15,13 @@ export async function startFakeServices() {
     const raw = Buffer.concat(chunks).toString("utf8");
     const body = raw ? JSON.parse(raw) : {};
     const send = (data: unknown, status = 200) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(data)); };
-    if (url.pathname === "/__reset") { cards.length = transactions.length = 0; emails.clear(); calls = 0; control = {}; send({}); return; }
-    if (url.pathname === "/__state") { send({ cards, transactions, emails: [...emails.values()], calls }); return; }
+    if (url.pathname === "/__reset") { cards.length = transactions.length = partnerHooks.length = 0; emails.clear(); calls = 0; control = {}; send({}); return; }
+    if (url.pathname === "/__state") { send({ cards, transactions, emails: [...emails.values()], calls, partnerHooks }); return; }
+    if (url.pathname.startsWith("/partner/")) {
+      partnerHooks.push({ path: url.pathname, raw, timestamp: req.headers["x-timestamp"], signature: req.headers["x-signature"] });
+      if (control.failPartner) { send({}, 503); return; }
+      res.writeHead(204).end(); return;
+    }
     if (url.pathname === "/__control") {
       Object.assign(control, body);
       if (body.email && typeof body.balance === "number") { const card = cards.find(c => c.email === body.email); if (card) card.loyalty_card.balance = body.balance; }

@@ -7,7 +7,7 @@ export async function POST(request: Request) {
   return handle(async () => {
     await limitReservation(request.headers);
     const input = await readReservationInput(request);
-    const { serverNow, ...result } = await reserve(input);
-    return json(result, 201, { "X-Server-Time": serverNow.toISOString() });
+    const { serverNow, reservationId, expiresAt, amount } = await reserve(input);
+    return json({ reservationId, expiresAt, amount }, 201, { "X-Server-Time": serverNow.toISOString() });
   });
 }

@@ -1,4 +1,4 @@
-import { db } from "@/server/db";
+import { resolvePublicReservation } from "@/server/public-reservation";
 import { ApiError } from "@/server/errors";
 import { handle, json } from "@/server/http";
 import { getLoyalty } from "@/server/loyalty";
@@ -11,8 +11,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
     await limitReservation(request.headers, "loyalty");
     const id = reservationId.safeParse((await ctx.params).id);
     if (!id.success) throw new ApiError(400, "INVALID_ID", "Niepoprawny identyfikator rezerwacji.");
-    const r = await db().reservation.findUnique({ where: { id: id.data } });
-    if (!r) throw new ApiError(404, "RESERVATION_NOT_FOUND", "Nie znaleziono rezerwacji.");
+    const r = await resolvePublicReservation(id.data);
     const result = await getLoyalty(r.email);
     return json({ points: result.points });
   });

@@ -1,4 +1,4 @@
-# KADR — PAS S01, etap III
+# KADR — PAS S01
 
 Kasa kina: repertuar i cena → fotel → rezerwacja → punkty Voucherify + Stripe Checkout → potwierdzenie webhookiem → bilet do wydruku i mail przez Resend. Jedna rezerwacja obejmuje jeden fotel na jednym seansie. Wyłącznie płatności testowe, bez prawdziwych pieniędzy.
 
@@ -233,3 +233,42 @@ Pokaz: zarezerwuj A1 i A2 na `waitlist-test`, zapisz kilka różnych `delivered+
 | Brak aktywnego workera | Trwałe zadania, ponowne przejęcie po leasingu, ręczny start Actions; jawne ograniczenie harmonogramu GitHub powyżej. |
 
 Testy `tests/waitlist.test.ts` są częścią `npm run test:api` i `npm run test:vercel`. Sprawdzają kontrakt, FIFO i współbieżność między instancjami, wypisanie, niezależnego workera, TTL, idempotencję wysyłki, podpisane odbicia (także przed zapisem ID maila), punkty, bilet i spóźniony zwrot. Testy korzystają wyłącznie z osobnej bazy zakończonej `_test` oraz zaślepek Stripe/Voucherify/Resend.
+## Etap V — integracja partnerów
+
+Dokumentacja integracyjna jest dostępna pod `/docs`. Przed pierwszym uruchomieniem
+zastosuj migrację przez `npm run db:migrate` i skonfiguruj dwie różne wartości
+`PARTNER_A_API_KEY` i `PARTNER_B_API_KEY` w sekretach środowiska. Każdą wartość
+można wygenerować poleceniem
+`node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
+Przekaż klucze testerowi prywatnym kanałem. Etykiety `partner-a` i `partner-b`
+identyfikują właścicieli danych i pozostają stałe przy rotacji klucza.
+MCP korzysta z istniejącej konfiguracji Stripe i z `APP_URL` do tworzenia
+linków dla klientów. Worker zadań obsługuje dostawy także bez ruchu na stronie.
+
+REST i MCP korzystają z jednej transakcji przydzielania fotela. REST wystawia
+bilet po potwierdzeniu przez jego właściciela, a Stripe wystawia go po płatności
+za rezerwację MCP. Transakcja zakupu zapisuje zdarzenie i zadania dostaw dla
+aktywnych webhooków. Zadanie zaplanowane przy rezerwacji emituje wygaśnięcie,
+jeśli po upływie TTL rezerwacja nadal nie ma biletu. Worker używa kolejki
+`WorkItem`, więc awaria procesu pozostawia zadanie do ponowienia.
+
+Zakres kontroli obejmuje odczyt i modyfikację cudzych zasobów, wspólny limit obu
+interfejsów, konflikt danych klucza idempotencji, podwójną sprzedaż przy
+równoległych żądaniach i wysyłkę webhooków wyłącznie do publicznych adresów
+HTTPS. `tests/partners.test.ts` uruchamia się wraz z `npm run test:api`
+i `npm run test:vercel`.
+
+Do miesięcznego rozliczenia sprzedaży REST użyj czasu wystawienia biletu
+i kwoty zapisanej przy rezerwacji. Podaj jako `$1` i `$2` początek miesiąca
+i początek następnego miesiąca w strefie Europe/Warsaw jako wartości
+`timestamptz`.
+
+```sql
+SELECT r."partnerId", count(*) AS tickets, sum(r.amount) AS amount_grosze
+FROM "Ticket" t
+JOIN "Reservation" r ON r.id = t."reservationId"
+WHERE r."partnerId" IS NOT NULL AND r."paymentAccessId" IS NULL
+  AND t."purchasedAt" >= $1 AND t."purchasedAt" < $2
+GROUP BY r."partnerId"
+ORDER BY r."partnerId"
+```

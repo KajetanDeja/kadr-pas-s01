@@ -8,6 +8,7 @@ import { paymentConfig, stripe, stripeCall } from "./stripe";
 import { reservationId } from "./validation";
 import { debitPoints, getLoyalty } from "./loyalty";
 import { enqueue, wakeExpiry } from "./queue";
+import { emitPartnerEvent } from "./partner-webhooks";
 
 const expired = () => new ApiError(410, "RESERVATION_EXPIRED", "Rezerwacja wygasła, fotel wrócił do puli.");
 const processing = () => new ApiError(409, "PAYMENT_PROCESSING", "Płatność jest przetwarzana. Sprawdź stan rezerwacji.");
@@ -50,7 +51,7 @@ export async function checkout(id: string, points?: number): Promise<{ url: stri
         client_reference_id: id, customer_email: r.email,
         metadata: { attemptId }, payment_intent_data: { metadata: { attemptId, reservationId: id } },
         line_items: [{ quantity: 1, price_data: { currency: "pln", unit_amount: r.amount - pointsUsed, product_data: { name: `${r.event.title} — fotel ${r.seatId}` } } }],
-        success_url: `${origin}/platnosc/${id}/sukces`, cancel_url: `${origin}/platnosc/${id}/anulowano`
+        success_url: `${origin}/platnosc/${r.paymentAccessId ?? id}/sukces`, cancel_url: `${origin}/platnosc/${r.paymentAccessId ?? id}/anulowano`
       };
       const created = await tx.paymentAttempt.create({ data: { id: attemptId, reservationId: id, generation: (latest?.generation ?? 0) + 1, request: params as Prisma.InputJsonValue, pointsUsed, pointsState: pointsUsed ? "pending" : "none", loyaltyEnabled: true } });
       await tx.reservation.update({ where: { id }, data: { pointsUsed } });
@@ -152,7 +153,9 @@ export async function processStripeEvent(event: Stripe.Event) {
         const ticket = await tx.ticket.findUnique({ where: { reservationId: r.id } });
         if (!ticket && seat.currentReservationId === r.id && r.expiresAt > now && (!payment.pointsUsed || payment.pointsState === "debited")) {
           await tx.waitlistEntry.updateMany({ where: { reservationId: r.id, status: "offered" }, data: { status: "done" } });
-          await tx.ticket.create({ data: { id: randomUUID(), reservationId: r.id, eventId: r.eventId, seatId: r.seatId, code: `KADR-${randomUUID().replaceAll("-", "").toUpperCase()}`, purchasedAt: now } });
+          const code = `KADR-${randomUUID().replaceAll("-", "").toUpperCase()}`;
+          await tx.ticket.create({ data: { id: randomUUID(), reservationId: r.id, eventId: r.eventId, seatId: r.seatId, code, purchasedAt: now } });
+          await emitPartnerEvent(tx, r, now, code);
           await tx.paymentAttempt.update({ where: { id: payment.id }, data: { paymentIntentId: intent, state: "paid" } });
           await tx.reservation.update({ where: { id: r.id }, data: { pointsUsed: payment.pointsUsed, loyaltyStatus: payment.loyaltyEnabled ? "pending" : "none" } });
           if (payment.loyaltyEnabled) {
